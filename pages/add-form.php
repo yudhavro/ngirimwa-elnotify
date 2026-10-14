@@ -7,7 +7,7 @@ if ( ! current_user_can( 'manage_options' ) ) {
 // Halaman ini khusus untuk membuat/mengedit template. Daftar dipindahkan ke tab terpisah.
 // Data untuk edit akan diisi bila parameter id + action=edit tersedia.
 
-$curren_url = ( isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'http' ) . '://'.$_SERVER['HTTP_HOST'].$_SERVER['REQUEST_URI'];
+$curren_url = apivro_elnotify_current_url();
 
 if ( isset( $_GET['id'] ) ) {
     $idpost = (int) $_GET['id'];

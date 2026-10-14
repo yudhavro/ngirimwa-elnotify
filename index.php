@@ -1,9 +1,9 @@
 <?php
 /*
 Plugin Name: NgirimWA ElNotify
-Plugin URI: https://yudhavro.com
+Plugin URI: https://github.com/yudhavro/ngirimwa-elnotify
 Description: Kirim notifikasi instan di WhatsApp setiap kali ada yang mengisi formulir Elementor! Kustomisasi isi pesan notifikasi tanpa batas!
-Version: 1.1.0
+Version: 1.2.0
 Author: Yudhavro
 Author URI: https://yudhavro.com
 Text Domain: apivro-elnotify

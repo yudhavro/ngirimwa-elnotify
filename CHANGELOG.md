@@ -2,6 +2,21 @@
 
 Semua perubahan penting pada plugin dicatat di file ini.
 
+## 1.2.0 — Stabilitas & penanganan error
+
+### Diperbaiki
+- Plugin tidak lagi mengubah zona waktu PHP seluruh situs (`date_default_timezone_set('Asia/Jakarta')` dihapus); WordPress mengharuskan UTC.
+- Tidak ada lagi warning "Undefined array key HTTP_HOST" saat WP-Cron/WP-CLI berjalan.
+- Nomor admin berupa ID grup (`…@g.us`) tidak lagi rusak saat formulir baru disimpan.
+- Timeout kirim 10 detik (sebelumnya 30), agar pengunjung tidak menunggu lama saat mengirim formulir.
+
+### Ditambahkan
+- Beberapa penerima admin sekaligus (pisahkan dengan koma), boleh campur nomor dan ID grup.
+- Jeda otomatis saat error permanen (API Key salah/terhapus/nonaktif, perangkat logout, kuota habis, langganan nonaktif) + notice di admin. Lanjut lagi setelah Kunci API disimpan ulang.
+- Simpan Kunci API langsung mengecek koneksi perangkat (`GET /devices/status`).
+- `ref_id` `EF-<nama form>` di setiap pesan untuk Riwayat Pesan NgirimWA.
+- Nama menu admin kini **NgirimWA ElNotify** (sebelumnya masih APIvro ElNotify).
+
 ## 1.1.0 — Update API dan Rebranding
 
 ### Diubah

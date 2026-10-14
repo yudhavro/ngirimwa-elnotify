@@ -1,18 +1,49 @@
 <?php
-date_default_timezone_set('Asia/Jakarta');
+// 1.2.0: date_default_timezone_set('Asia/Jakarta') dihapus — WordPress mengharuskan zona waktu PHP = UTC;
+// mengubahnya menggeser waktu di plugin lain. Gunakan current_time()/wp_date() bila perlu WIB.
 
 // Define CPT slug (must be <= 20 chars per WP schema)
 if ( ! defined( 'APIVRO_ELNOTIFY_CPT' ) ) {
     define( 'APIVRO_ELNOTIFY_CPT', 'apivro_elnotify_fmt' );
 }
 
-$curren_url = ( isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'http' ) . '://'.$_SERVER['HTTP_HOST'].$_SERVER['REQUEST_URI'];
+/** URL halaman admin saat ini (aman di WP-Cron/CLI yang tidak punya HTTP_HOST). */
+function apivro_elnotify_current_url() {
+    if ( empty( $_SERVER['HTTP_HOST'] ) ) {
+        return admin_url( 'admin.php?page=apivro-elnotif' );
+    }
+    $scheme = is_ssl() ? 'https' : 'http';
+    return $scheme . '://' . $_SERVER['HTTP_HOST'] . ( isset( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '' );
+}
+
+/** "08xx, 62xx, 1203…@g.us" → daftar penerima ternormalisasi (dipisah koma/baris baru). */
+function apivro_elnotify_normalize_recipients( $input ) {
+    $out = array();
+    foreach ( preg_split( '/[\s,;]+/', (string) $input ) as $r ) {
+        $r = trim( $r );
+        if ( $r === '' ) {
+            continue;
+        }
+        if ( substr( $r, -5 ) === '@g.us' ) {
+            $out[] = preg_replace( '/[^0-9@.gus-]/', '', $r );
+            continue;
+        }
+        $n = preg_replace( '/[^0-9]/', '', $r );
+        if ( substr( $n, 0, 1 ) === '0' ) {
+            $n = '62' . substr( $n, 1 );
+        }
+        if ( $n !== '' ) {
+            $out[] = $n;
+        }
+    }
+    return implode( ',', array_unique( $out ) );
+}
 
 function apivro_elnotify_menu(){
     // Parent menu opens the list page (Semua Formulir)
     add_menu_page(
-        'APIvro ElNotify',
-        'APIvro ElNotify',
+        'NgirimWA ElNotify',
+        'NgirimWA ElNotify',
         'manage_options',
         'apivro-elnotif',
         'apivro_elnotify_render_list',
@@ -130,8 +161,11 @@ add_action( 'elementor_pro/forms/new_record', function( $record, $handler ) {
         $nomor = '62'.substr(trim($nomor), 1);
     }
 	
-    apivro_elnotify_send_message( $api_key, $nomor, $pesan );
-    apivro_elnotify_send_message( $api_key, $nomor_admin, $pesan_admin );
+    $ref = 'EF-' . substr( preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $form_name ), 0, 60 );
+    apivro_elnotify_send_message( $api_key, $nomor, $pesan, $ref );
+    foreach ( explode( ',', apivro_elnotify_normalize_recipients( $nomor_admin ) ) as $admin_recipient ) {
+        apivro_elnotify_send_message( $api_key, $admin_recipient, $pesan_admin, $ref );
+    }
 
     $output['result'] = "Success";
     $handler->add_response_data(true, $output);
@@ -157,8 +191,7 @@ function apivro_elnotify_render_settings(){
 }
 
 function apivro_elnotify_setting_menu(){
-    global $curren_url;
-    $balik     = apivro_elnotify_hapus_parameter( $curren_url, array( 'id', 'action', 'menu' ) );
+    $balik     = apivro_elnotify_hapus_parameter( apivro_elnotify_current_url(), array( 'id', 'action', 'menu' ) );
     // Halaman daftar utama plugin
     $list_url  = admin_url( 'admin.php?page=apivro-elnotif' );
 
@@ -175,7 +208,15 @@ function apivro_elnotify_setting_menu(){
             $value = sanitize_text_field( $_POST['apivro_elnotify_api_key'] );
             if ( strpos( $value, '*' ) === false ) {
                 update_option( 'apivro_elnotify_api_key', $value );
-                apivro_elnotify_add_notice( 'Kunci API berhasil disimpan.', 'success' );
+                apivro_elnotify_resume();
+                $check = apivro_elnotify_request( 'GET', '/devices/status', null, $value );
+                if ( $check['ok'] && isset( $check['data']['status'] ) && $check['data']['status'] === 'connected' ) {
+                    apivro_elnotify_add_notice( 'Kunci API berhasil disimpan. Perangkat terhubung.', 'success' );
+                } elseif ( $check['ok'] ) {
+                    apivro_elnotify_add_notice( 'Kunci API tersimpan, tetapi perangkat belum terhubung. Hubungkan ulang di dashboard NgirimWA.', 'warning' );
+                } else {
+                    apivro_elnotify_add_notice( 'Kunci API tersimpan, tetapi ditolak NgirimWA: ' . apivro_elnotify_describe_error( $check ), 'error' );
+                }
             }
         }
     }
@@ -190,7 +231,7 @@ function apivro_elnotify_setting_menu(){
         // Normalisasi: boleh input [nomor_whatsapp] atau nomor_whatsapp – simpan tanpa tanda []
         $key_whatsapp   = apivro_elnotify_normalize_field_id( $key_whatsapp );
         $format_pesan   = sanitize_textarea_field( $_POST['apivro_elnotify_pesan'] );
-        $nomor_admin    = sanitize_text_field( $_POST['apivro_elnotify_nomor_admin'] );
+        $nomor_admin    = apivro_elnotify_normalize_recipients( sanitize_text_field( $_POST['apivro_elnotify_nomor_admin'] ) );
         $pesan_admin    = sanitize_textarea_field( $_POST['apivro_elnotify_pesan_admin'] );
 
         $aksi           = ((isset($_GET['action']) and $_GET['action'] == "edit") ? true : false);
@@ -215,11 +256,6 @@ function apivro_elnotify_setting_menu(){
             ) );
             if ( ! empty( $cekName ) ) {
                 return apivro_elnotify_settings_notice_failed( 'Nama Form Sudah Terdaftar' );
-            }
-
-            $nomor_admin = preg_replace("/[^0-9]/", "", $nomor_admin);
-            if(substr(trim($nomor_admin), 0, 2) == '08'){
-                $nomor_admin = '62'.substr(trim($nomor_admin), 1);
             }
 
             // Insert as lightweight post first (without meta) for maximum reliability,
@@ -334,51 +370,114 @@ function apivro_elnotify_normalize_field_id( $id ) {
     return $id;
 }
 
-function apivro_elnotify_send_message( $api_key, $to, $message ){
+/**
+ * Request ke API NgirimWA v1 → array ok, http, code, message, data, retry_after.
+ */
+function apivro_elnotify_request( $method, $path, $body = null, $api_key = null ) {
+    $api_key = trim( (string) ( $api_key === null ? get_option( 'apivro_elnotify_api_key', '' ) : $api_key ) );
+    $res = function ( $ok, $http, $code, $message, $data = array(), $retry_after = 0 ) {
+        return compact( 'ok', 'http', 'code', 'message', 'data', 'retry_after' );
+    };
+    if ( $api_key === '' ) {
+        return $res( false, 0, 'api_key_missing', 'API Key belum diisi.' );
+    }
+    $args = array(
+        'method'  => $method,
+        // Formulir menunggu request ini; jangan sampai pengunjung menunggu 30 detik.
+        'timeout' => 10,
+        'headers' => array( 'x-api-key' => $api_key, 'Accept' => 'application/json' ),
+    );
+    if ( $body !== null ) {
+        $args['headers']['Content-Type'] = 'application/json';
+        $args['body'] = wp_json_encode( $body );
+        $args['data_format'] = 'body';
+    }
+    $base = apply_filters( 'apivro_elnotify_api_base_url', 'https://dash.ngirimwa.com/api/v1' );
+    $response = wp_remote_request( $base . $path, $args );
+    if ( is_wp_error( $response ) ) {
+        return $res( false, 0, 'network_error', $response->get_error_message() );
+    }
+    $http = (int) wp_remote_retrieve_response_code( $response );
+    $json = json_decode( wp_remote_retrieve_body( $response ), true );
+    if ( ! is_array( $json ) ) {
+        return $res( false, $http, 'invalid_response', 'HTTP ' . $http );
+    }
+    $ok = $http >= 200 && $http < 300 && ! empty( $json['success'] );
+    $code = isset( $json['details']['code'] ) ? (string) $json['details']['code'] : ( $ok ? 'ok' : 'http_' . $http );
+    return $res( $ok, $http, $code, isset( $json['message'] ) ? (string) $json['message'] : '', isset( $json['data'] ) && is_array( $json['data'] ) ? $json['data'] : array(), absint( wp_remote_retrieve_header( $response, 'retry-after' ) ) );
+}
+
+/** Error yang tidak akan berhasil walau diulang → pengiriman dijeda sampai admin memperbaiki. */
+function apivro_elnotify_pause_codes() {
+    return array( 'api_key_missing', 'invalid_api_key', 'api_key_inactive', 'subscription_inactive', 'account_suspended', 'device_logged_out', 'device_required', 'quota_exceeded' );
+}
+
+function apivro_elnotify_paused() {
+    $p = get_option( 'apivro_elnotify_paused' );
+    return is_array( $p ) ? $p : null;
+}
+
+function apivro_elnotify_resume() {
+    delete_option( 'apivro_elnotify_paused' );
+}
+
+function apivro_elnotify_describe_error( $result ) {
+    $known = array(
+        'api_key_missing'       => 'API Key belum diisi.',
+        'invalid_api_key'       => 'API Key tidak valid atau sudah dihapus. Buat key baru di dashboard NgirimWA.',
+        'api_key_inactive'      => 'API Key nonaktif. Aktifkan di dashboard NgirimWA.',
+        'subscription_inactive' => 'Langganan NgirimWA tidak aktif.',
+        'account_suspended'     => 'Akun NgirimWA ditangguhkan. Hubungi support.',
+        'device_logged_out'     => 'Perangkat WhatsApp sudah keluar. Scan ulang QR di dashboard NgirimWA.',
+        'device_required'       => 'API Key ini tidak terhubung ke perangkat.',
+        'quota_exceeded'        => 'Kuota pesan bulan ini habis.',
+        'network_error'         => 'Tidak bisa menghubungi NgirimWA.',
+    );
+    return isset( $known[ $result['code'] ] ) ? $known[ $result['code'] ] : ( $result['message'] !== '' ? $result['message'] : $result['code'] );
+}
+
+function apivro_elnotify_send_message( $api_key, $to, $message, $ref_id = '' ) {
     if ( empty( $api_key ) || empty( $to ) || empty( $message ) ) {
         return false;
     }
-
-    $url = 'https://dash.ngirimwa.com/api/v1/messages/send';
-    $to = sanitize_text_field( $to );
-
-    $body = array(
-        'to'      => $to,
-        'message' => $message,
-    );
-
-    $args = array(
-        'timeout' => 30,
-        'headers' => array(
-            'x-api-key'   => sanitize_text_field( $api_key ),
-            'Content-Type'=> 'application/json',
-        ),
-        'body' => wp_json_encode( $body ),
-        'data_format' => 'body',
-    );
-
-    $response = wp_remote_post( $url, $args );
-
-    if ( is_wp_error( $response ) ) {
-        if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-    error_log( 'NgirimWA ElNotify Error: ' . $response->get_error_message() );
-        }
-        return false;
+    if ( apivro_elnotify_paused() ) {
+        return false; // tidak membanjiri API dengan request yang pasti ditolak
     }
-
-    $http_code = wp_remote_retrieve_response_code( $response );
-    $response_body = wp_remote_retrieve_body( $response );
-    $response_data = json_decode( $response_body, true );
-
-    if ( $http_code === 200 && isset( $response_data['success'] ) && $response_data['success'] ) {
+    $body = array( 'to' => sanitize_text_field( $to ), 'message' => $message );
+    if ( $ref_id !== '' ) {
+        $body['ref_id'] = $ref_id;
+    }
+    $result = apivro_elnotify_request( 'POST', '/messages/send', $body, $api_key );
+    if ( $result['ok'] ) {
         return true;
-    } else {
-        if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-    error_log( 'NgirimWA ElNotify: Failed to send to ' . esc_html( $to ) . '. Response: ' . esc_html( $response_body ) );
-        }
-        return false;
     }
+    if ( in_array( $result['code'], apivro_elnotify_pause_codes(), true ) ) {
+        update_option( 'apivro_elnotify_paused', array(
+            'code'    => $result['code'],
+            'message' => apivro_elnotify_describe_error( $result ),
+            'time'    => current_time( 'mysql' ),
+        ), false );
+    }
+    if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+        error_log( 'NgirimWA ElNotify: gagal kirim ke ' . $to . ' (' . $result['code'] . '): ' . $result['message'] );
+    }
+    return false;
 }
+
+add_action( 'admin_notices', function () {
+    if ( ! current_user_can( 'manage_options' ) ) {
+        return;
+    }
+    $p = apivro_elnotify_paused();
+    if ( ! $p ) {
+        return;
+    }
+    printf(
+        '<div class="notice notice-error"><p><strong>NgirimWA ElNotify dijeda:</strong> %1$s Simpan ulang Kunci API di <a href="%2$s">Settings</a> setelah diperbaiki.</p></div>',
+        esc_html( $p['message'] ),
+        esc_url( admin_url( 'admin.php?page=apivro-elnotif-settings' ) )
+    );
+} );
 
 // Flash-notice: simpan pesan sementara untuk ditampilkan sekali di admin
 function apivro_elnotify_add_notice( $message, $type = 'success' ) {
